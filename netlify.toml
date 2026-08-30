@@ -1,0 +1,11 @@
+# 순수 웹 정적 배포 (Netlify). Vercel: 빌드 `npm run build`, 출력 `dist` 로 동일 설정.
+# GitHub Pages: `npm run build` 후 `dist/`를 게시(base가 "./"라 서브패스도 동작).
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# 단일 페이지 앱: 모든 경로를 index.html로 (직접 URL 접근/새로고침 대비)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
