@@ -140,7 +140,7 @@ class Store {
     return hash(this.doc.sourceText) !== this.doc.sourceHash;
   }
 
-  addComment(created: AnchorDraft, body: string): Comment {
+  addComment(created: AnchorDraft, body: string, screenshot?: Blob | null): Comment {
     const now = Date.now();
     const comment: Comment = {
       id: uid("c-"),
@@ -153,6 +153,7 @@ class Store {
       quote: created.quote,
       createdAt: now,
       updatedAt: now,
+      ...(screenshot ? { screenshot } : {}),
     };
     this.doc.comments.push(comment);
     this.emit();

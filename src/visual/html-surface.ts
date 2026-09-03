@@ -1,9 +1,11 @@
+import { toCanvas } from "html-to-image";
 import type { ReviewDoc } from "../types.ts";
 import type { SurfacePage, SurfaceSelection, VisualSurface } from "./surface.ts";
 import { pointToOffset, rangeFromOffsets } from "../util/offsets.ts";
 import { el } from "../ui/dom.ts";
 import { nearestText } from "./nearest-text.ts";
 import { ensureAssetServer, publishDoc, unpublishDoc } from "./asset-server.ts";
+import { finalizeCapture } from "./screenshot.ts";
 
 /**
  * Renders an HTML document exactly as authored — its own CSS, layout, fonts and
@@ -167,6 +169,45 @@ export class HtmlSurface implements VisualSurface {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  /**
+   * Rasterize the iframe body and crop to `rect`. There is no native DOM→canvas
+   * API, so this uses html-to-image (SVG foreignObject technique) — it can fail
+   * on exotic CSS or cross-origin images, so any failure yields null rather than
+   * blocking comment creation.
+   */
+  async captureRect(rect: DOMRect): Promise<Blob | null> {
+    const idoc = this.frame?.contentDocument;
+    const frameRect = this.frame?.getBoundingClientRect();
+    if (!idoc?.body || !frameRect) return null;
+    try {
+      // pixelRatio 1 keeps output pixels == CSS px, matching frameRect's units
+      // (rect() elsewhere in this surface never accounts for iframe-internal
+      // scroll either — the iframe is kept sized to its full content, so body
+      // has none).
+      const full = await toCanvas(idoc.body, {
+        pixelRatio: 1,
+        width: idoc.body.scrollWidth,
+        height: idoc.body.scrollHeight,
+        skipFonts: true,
+      });
+      const sx = Math.max(0, rect.x - frameRect.x);
+      const sy = Math.max(0, rect.y - frameRect.y);
+      const sw = Math.min(full.width - sx, rect.width);
+      const sh = Math.min(full.height - sy, rect.height);
+      if (sw <= 0 || sh <= 0) return null;
+
+      const crop = document.createElement("canvas");
+      crop.width = sw;
+      crop.height = sh;
+      const ctx = crop.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+      return finalizeCapture(crop);
+    } catch {
+      return null;
+    }
   }
 
   /** iframe-viewport rect → parent-viewport rect. */

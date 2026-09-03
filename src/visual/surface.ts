@@ -49,6 +49,15 @@ export interface VisualSurface {
   /** Current zoom factor and setter; surfaces without zoom may ignore it. */
   zoom(): number;
   setZoom(scale: number): Promise<void>;
+
+  /**
+   * Crop the current render to `rect` (parent viewport coordinates, already
+   * padded by the caller) and return a small compressed image — the visual
+   * grounding a text quote alone can't give (layout, color, what an image
+   * actually showed). Best-effort: returns null rather than throwing when
+   * capture isn't possible, so it never blocks comment creation.
+   */
+  captureRect(rect: DOMRect): Promise<Blob | null>;
 }
 
 /**

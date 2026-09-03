@@ -23,7 +23,7 @@ import { exportMarkdown } from "../export/markdown.ts";
 import { exportJson, importJson } from "../export/json.ts";
 import { downloadText, pickFile, pickFolder } from "../util/file.ts";
 import { el, clear, isPhone, truncate, safeName } from "./dom.ts";
-import { openCommentModal, openTextModal, confirmDialog, openLayer, openModalShell, openPrompt } from "./overlays.ts";
+import { openCommentModal, openTextModal, confirmDialog, openLayer, openModalShell, openPrompt, openImageLightbox } from "./overlays.ts";
 
 
 
@@ -45,6 +45,9 @@ export class App {
   private pinBtn!: HTMLButtonElement;
   private scriptsBtn!: HTMLButtonElement;
   private zoomLabel!: HTMLElement;
+  /** object URLs for comment screenshot thumbnails, cached per comment id so
+   *  they aren't recreated (and leaked) on every sidebar re-render. */
+  private thumbUrls = new Map<string, string>();
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -164,12 +167,13 @@ export class App {
     const doc = store.doc;
     if (!this.visual) {
       this.visual = new VisualController(this.docEl, {
-        onCreateQuote: (anchor, quote) =>
-          void this.createFromAnchor({ anchor, quote }, "인라인 코멘트"),
-        onCreatePoint: (anchor, near) =>
+        onCreateQuote: (anchor, quote, screenshot) =>
+          void this.createFromAnchor({ anchor, quote }, "인라인 코멘트", screenshot),
+        onCreatePoint: (anchor, near, screenshot) =>
           void this.createFromAnchor(
             { anchor, quote: near },
             near ? "이 위치에 코멘트" : "이 위치에 코멘트 (텍스트 없음)",
+            screenshot,
           ),
         onActivate: (c) => this.openCommentLayer(c),
         onOrphanChange: (orphaned) => this.showOrphanWarning(orphaned.length),
@@ -320,6 +324,7 @@ export class App {
       { class: isCodeAnchor(c.anchor) ? "ml-card-quote ml-card-quote--code" : "ml-card-quote" },
       [truncate(c.quote, 80)],
     );
+    const thumb = this.thumbUrl(c);
     const body = el("div", { class: "ml-card-body" }, [c.body || "(내용 없음)"]);
     const actions = el("div", { class: "ml-card-actions" }, [
       el("button", { class: "ml-btn ml-btn--xs", textContent: "편집", onclick: (e: Event) => { e.stopPropagation(); void this.editComment(c); } }),
@@ -331,13 +336,18 @@ export class App {
       el("button", { class: "ml-btn ml-btn--xs ml-btn--danger", textContent: "삭제", onclick: (e: Event) => { e.stopPropagation(); void this.deleteComment(c); } }),
     ]);
 
+    const children = thumb
+      ? [head, el("img", { class: "ml-card-thumb", src: thumb, onclick: (e: Event) => { e.stopPropagation(); openImageLightbox(thumb); } }), quote, body, actions]
+      : [head, quote, body, actions];
     const card = el(
       "div",
       { class: `ml-card ${c.status === "resolved" ? "ml-card--resolved" : ""} ${c.orphaned ? "ml-card--orphan" : ""}`, dataset: { commentId: c.id } },
-      [head, quote, body, actions],
+      children,
     );
     card.addEventListener("click", () => {
-      if (!c.orphaned) flashHighlight(this.docEl, c.id);
+      if (c.orphaned) return;
+      flashHighlight(this.docEl, c.id);
+      this.visual?.select(c.id);
     });
     return card;
   }
@@ -440,11 +450,21 @@ export class App {
   }
 
   // ── comment CRUD flows ──────────────────────────────────────────────────
-  private async createFromAnchor(created: AnchorDraft, heading: string): Promise<void> {
+  /**
+   * `screenshot` (visual mode only) is captured in the background starting the
+   * moment the selection/pin is made, so it usually resolves well before the
+   * user finishes typing in the modal below — awaiting it here rarely adds
+   * any perceptible delay.
+   */
+  private async createFromAnchor(
+    created: AnchorDraft,
+    heading: string,
+    screenshot?: Promise<Blob | null>,
+  ): Promise<void> {
     const isCode = isCodeAnchor(created.anchor);
     const body = await openCommentModal({ heading, quote: created.quote, isCode });
     if (body === null) return;
-    store.addComment(created, body);
+    store.addComment(created, body, await screenshot);
   }
 
   private async editComment(c: Comment): Promise<void> {
@@ -466,7 +486,25 @@ export class App {
   }
 
   private async deleteComment(c: Comment): Promise<void> {
-    if (await confirmDialog(`코멘트 [${c.ref}]를 삭제할까요?`)) store.deleteComment(c.id);
+    if (await confirmDialog(`코멘트 [${c.ref}]를 삭제할까요?`)) {
+      store.deleteComment(c.id);
+      const url = this.thumbUrls.get(c.id);
+      if (url) {
+        URL.revokeObjectURL(url);
+        this.thumbUrls.delete(c.id);
+      }
+    }
+  }
+
+  /** Object URL for a comment's screenshot, created once and cached. */
+  private thumbUrl(c: Comment): string | null {
+    if (!c.screenshot) return null;
+    let url = this.thumbUrls.get(c.id);
+    if (!url) {
+      url = URL.createObjectURL(c.screenshot);
+      this.thumbUrls.set(c.id, url);
+    }
+    return url;
   }
 
   // ── source / import / export ────────────────────────────────────────────
@@ -515,11 +553,11 @@ export class App {
   }
 
   private async exportMd(): Promise<void> {
-    await this.saveFile(`${safeName(store.doc.title)}.review.md`, exportMarkdown(store.doc), "text/markdown", true);
+    await this.saveFile(`${safeName(store.doc.title)}.review.md`, await exportMarkdown(store.doc), "text/markdown", true);
   }
 
   private async exportJsonFile(): Promise<void> {
-    await this.saveFile(`${safeName(store.doc.title)}.review.json`, exportJson(store.doc), "application/json");
+    await this.saveFile(`${safeName(store.doc.title)}.review.json`, await exportJson(store.doc), "application/json");
   }
 
   private async saveFile(name: string, text: string, mime: string, bom = false): Promise<void> {

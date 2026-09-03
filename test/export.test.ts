@@ -38,8 +38,8 @@ function doc(comments: Comment[]): ReviewDoc {
   };
 }
 
-test("T-15: export groups by round with refs, targets, and statuses", () => {
-  const md = exportMarkdown(
+test("T-15: export groups by round with refs, targets, and statuses", async () => {
+  const md = await exportMarkdown(
     doc([
       comment({ id: "1", round: "A", ref: "A.1", body: "보안 검토", quote: "만료 처리" }),
       comment({ id: "2", round: "B", ref: "B.1", body: "확인됨", status: "resolved", quote: "배포" }),
@@ -53,8 +53,8 @@ test("T-15: export groups by round with refs, targets, and statuses", () => {
   assert.match(md, /\*\*코멘트:\*\* 보안 검토/);
 });
 
-test("T-15: code target with backticks escalates the fence (no broken markdown)", () => {
-  const md = exportMarkdown(
+test("T-15: code target with backticks escalates the fence (no broken markdown)", async () => {
+  const md = await exportMarkdown(
     doc([
       comment({
         id: "1",
@@ -72,7 +72,7 @@ test("T-15: code target with backticks escalates the fence (no broken markdown)"
   assert.ok(fences.length >= 2, "opening and closing 4-backtick fences present");
 });
 
-test("T-15: annotated original marks each comment's position inline (==대상==〔ref〕)", () => {
+test("T-15: annotated original marks each comment's position inline (==대상==〔ref〕)", async () => {
   const d = doc([
     comment({
       id: "1",
@@ -83,24 +83,24 @@ test("T-15: annotated original marks each comment's position inline (==대상==�
     }),
   ]);
   d.sourceText = "토큰은 만료 처리가 필요하다.";
-  const md = exportMarkdown(d);
+  const md = await exportMarkdown(d);
   assert.match(md, /## 📄 원문 \(주석 위치 표시\)/);
   assert.match(md, /토큰은 ==만료 처리==〔A\.1〕가 필요하다\./);
   assert.match(md, /## 🗒️ 리뷰 코멘트/); // detail section still present
 });
 
-test("T-15: orphaned comments surface a warning + badge", () => {
-  const md = exportMarkdown(doc([comment({ id: "1", orphaned: true, body: "사라짐" })]));
+test("T-15: orphaned comments surface a warning + badge", async () => {
+  const md = await exportMarkdown(doc([comment({ id: "1", orphaned: true, body: "사라짐" })]));
   assert.match(md, /원문이 변경되어/);
   assert.match(md, /🔴 위치 못 찾음/);
 });
 
-test("T-16: json export → import round-trips comments, rounds, and anchors", () => {
+test("T-16: json export → import round-trips comments, rounds, and anchors", async () => {
   const original = doc([
     comment({ id: "1", round: "A", ref: "A.1" }),
     comment({ id: "2", round: "B", ref: "B.1", status: "resolved" }),
   ]);
-  const restored = importJson(exportJson(original));
+  const restored = importJson(await exportJson(original));
   assert.equal(restored.id, original.id);
   assert.equal(restored.comments.length, 2);
   assert.equal(restored.rounds.length, 2);
@@ -112,10 +112,10 @@ test("T-16: importing non-markreview json throws", () => {
   assert.throws(() => importJson(JSON.stringify({ format: "other" })));
 });
 
-test("migration: json without contentType defaults to markdown; html is preserved", () => {
-  const noType = importJson(exportJson(doc([])).replace(/"contentType":\s*"markdown",?/g, ""));
+test("migration: json without contentType defaults to markdown; html is preserved", async () => {
+  const noType = importJson((await exportJson(doc([]))).replace(/"contentType":\s*"markdown",?/g, ""));
   assert.equal(noType.contentType, "markdown");
   const htmlDoc = doc([]);
   htmlDoc.contentType = "html";
-  assert.equal(importJson(exportJson(htmlDoc)).contentType, "html");
+  assert.equal(importJson(await exportJson(htmlDoc)).contentType, "html");
 });

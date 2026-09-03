@@ -1,6 +1,7 @@
 import type { Comment, ReviewDoc } from "../types.ts";
 import { isPointAnchor, isVisualType } from "../types.ts";
 import { findByQuote } from "../anchor/quote-match.ts";
+import { blobToDataUrl } from "../util/base64.ts";
 
 function pageLabel(page: number): string {
   return page > 0 ? `p.${page}` : "화면";
@@ -101,7 +102,15 @@ function annotateSource(doc: ReviewDoc): { text: string; missing: Comment[] } {
 }
 
 /** Build the human-facing `.review.md` (T-15): annotated original + comment detail. */
-export function exportMarkdown(doc: ReviewDoc): string {
+export async function exportMarkdown(doc: ReviewDoc): Promise<string> {
+  // Encode all screenshots up front so the per-comment loop below stays sync.
+  const shots = new Map<string, string>();
+  await Promise.all(
+    doc.comments
+      .filter((c): c is Comment & { screenshot: Blob } => !!c.screenshot)
+      .map(async (c) => shots.set(c.id, await blobToDataUrl(c.screenshot))),
+  );
+
   const out: string[] = [];
   out.push(`# 마크리뷰 결과 — ${doc.title}`);
   out.push("");
@@ -148,6 +157,11 @@ export function exportMarkdown(doc: ReviewDoc): string {
       out.push("");
       out.push(renderTarget(c));
       out.push("");
+      const shot = shots.get(c.id);
+      if (shot) {
+        out.push(`![코멘트 ${c.ref} 스크린샷](${shot})`);
+        out.push("");
+      }
       out.push(`**코멘트:** ${c.body || "_(내용 없음)_"}`);
       out.push("");
       out.push("---");

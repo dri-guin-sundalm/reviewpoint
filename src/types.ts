@@ -84,6 +84,15 @@ export interface Comment {
   updatedAt: number;
   /** Snapshot of the anchored text at creation, for export quoting & orphan UI. */
   quote: string;
+  /**
+   * A small crop of the visual document around the target, captured when the
+   * comment was made (html/pdf only — a text document's quote already fully
+   * describes its target). Gives a human or agent visual grounding a text
+   * quote alone can't: layout, color, what an image/chart actually showed.
+   * Stored as a Blob (IndexedDB persists it natively); exports inline it as a
+   * base64 data URL instead, since JSON/Markdown can't carry binary.
+   */
+  screenshot?: Blob;
 }
 
 export interface Round {

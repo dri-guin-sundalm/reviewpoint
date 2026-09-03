@@ -7,12 +7,18 @@ import { Overlay } from "./overlay.ts";
 import { findByQuote } from "../anchor/quote-match.ts";
 import { quoteContext } from "../util/offsets.ts";
 import { el } from "../ui/dom.ts";
+import { padRect, rectAroundPoint } from "./screenshot.ts";
 
 export interface VisualHandlers {
-  /** A new quote anchor was requested (text selected → 코멘트). */
-  onCreateQuote(anchor: QuoteAnchor, quote: string): void;
+  /**
+   * A new quote anchor was requested (text selected → 코멘트). `screenshot`
+   * resolves in the background — the capture runs in parallel with whatever
+   * the caller does next (typically: the user typing their comment), so it's
+   * normally ready by the time the comment is actually saved.
+   */
+  onCreateQuote(anchor: QuoteAnchor, quote: string, screenshot: Promise<Blob | null>): void;
   /** A new positional pin was requested (pin mode → click). */
-  onCreatePoint(anchor: PointAnchor, near: string): void;
+  onCreatePoint(anchor: PointAnchor, near: string, screenshot: Promise<Blob | null>): void;
   /** An existing comment's mark was activated. */
   onActivate(comment: Comment): void;
   /** Orphan set changed after a repaint. */
@@ -233,9 +239,10 @@ export class VisualController {
   }
 
   private commitSelection(): void {
-    const sel = this.surface?.selection();
+    const surface = this.surface;
+    const sel = surface?.selection();
     this.hideToolbar();
-    if (!sel) return;
+    if (!sel || !surface) return;
     const text = sel.page.text();
     const { exact, prefix, suffix } = quoteContext(text, sel.start, sel.end);
     const anchor: QuoteAnchor = {
@@ -249,8 +256,14 @@ export class VisualController {
       startOffset: sel.start,
       endOffset: sel.end,
     };
+
+    // Capture with the actual selection shape (before clearSelection wipes the
+    // rects), padded so the crop shows surrounding context, not a bare sliver.
+    const target = padRect(unionRect(sel.page.rectsFor(sel.start, sel.end)), sel.page.rect());
+    const screenshot = surface.captureRect(target).catch(() => null);
+
     this.surface?.clearSelection();
-    this.handlers.onCreateQuote(anchor, exact);
+    this.handlers.onCreateQuote(anchor, exact, screenshot);
   }
 
   private onCanvasClick(e: MouseEvent): void {
@@ -265,10 +278,11 @@ export class VisualController {
     }
 
     if (this.pinMode) {
-      const page = this.surface?.pageAt(e.clientX, e.clientY);
-      if (!page) return;
+      const surface = this.surface;
+      const page = surface?.pageAt(e.clientX, e.clientY);
+      if (!page || !surface) return;
       const box = page.rect();
-      const near = this.surface?.textAt(e.clientX, e.clientY) ?? "";
+      const near = surface.textAt(e.clientX, e.clientY) ?? "";
       const anchor: PointAnchor = {
         kind: "point",
         page: page.index,
@@ -276,7 +290,11 @@ export class VisualController {
         yPct: clamp01((e.clientY - box.y) / box.height),
         near,
       };
-      this.handlers.onCreatePoint(anchor, near);
+      // A pin has no natural extent (it's a point), so capture a small fixed
+      // box around the click instead of an empty rect.
+      const target = rectAroundPoint(e.clientX, e.clientY, box);
+      const screenshot = surface.captureRect(target).catch(() => null);
+      this.handlers.onCreatePoint(anchor, near, screenshot);
       return;
     }
 

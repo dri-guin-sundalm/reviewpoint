@@ -6,6 +6,7 @@ import type { SurfacePage, SurfaceSelection, VisualSurface } from "./surface.ts"
 import { pointToOffset, rangeFromOffsets } from "../util/offsets.ts";
 import { el } from "../ui/dom.ts";
 import { nearestText } from "./nearest-text.ts";
+import { finalizeCapture } from "./screenshot.ts";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -23,6 +24,8 @@ export class PdfSurface implements VisualSurface {
   private loadingTask: PDFDocumentLoadingTask | null = null;
   private host: HTMLElement | null = null;
   private pageList: SurfacePage[] = [];
+  /** Rendered canvas per page index, kept for captureRect (already-drawn pixels). */
+  private pageCanvases = new Map<number, HTMLCanvasElement>();
   private listeners = new Set<() => void>();
   private scale = 1.2;
   private rendering: Promise<void> | null = null;
@@ -39,6 +42,7 @@ export class PdfSurface implements VisualSurface {
   destroy(): void {
     this.listeners.clear();
     this.pageList = [];
+    this.pageCanvases.clear();
     void this.loadingTask?.destroy();
     this.loadingTask = null;
     this.pdf = null;
@@ -124,6 +128,7 @@ export class PdfSurface implements VisualSurface {
       if (!pdf || !host) return;
       host.replaceChildren();
       this.pageList = [];
+      this.pageCanvases.clear();
 
       for (let n = 1; n <= pdf.numPages; n++) {
         const page = await pdf.getPage(n);
@@ -163,6 +168,7 @@ export class PdfSurface implements VisualSurface {
           viewport,
         });
         await textLayer.render();
+        this.pageCanvases.set(n, canvas);
 
         this.pageList.push({
           index: n,
@@ -182,5 +188,35 @@ export class PdfSurface implements VisualSurface {
 
     this.rendering = (this.rendering ?? Promise.resolve()).then(run, run);
     return this.rendering;
+  }
+
+  /**
+   * Crop the already-rendered page canvas for `rect`. Cheap and exact — no
+   * re-rendering needed, since PDF pages are canvas-drawn already.
+   */
+  async captureRect(rect: DOMRect): Promise<Blob | null> {
+    const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const page = this.pageAt(center.x, center.y) ?? this.pageAt(rect.x, rect.y);
+    if (!page) return null;
+    const canvas = this.pageCanvases.get(page.index);
+    if (!canvas) return null;
+
+    const pageRect = page.rect();
+    // canvas pixel size is devicePixelRatio-scaled vs its displayed CSS size.
+    const scaleX = canvas.width / pageRect.width;
+    const scaleY = canvas.height / pageRect.height;
+    const sx = Math.max(0, (rect.x - pageRect.x) * scaleX);
+    const sy = Math.max(0, (rect.y - pageRect.y) * scaleY);
+    const sw = Math.min(canvas.width - sx, rect.width * scaleX);
+    const sh = Math.min(canvas.height - sy, rect.height * scaleY);
+    if (sw <= 0 || sh <= 0) return null;
+
+    const crop = document.createElement("canvas");
+    crop.width = sw;
+    crop.height = sh;
+    const ctx = crop.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    return finalizeCapture(crop);
   }
 }

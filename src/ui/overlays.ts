@@ -198,6 +198,16 @@ export interface LayerHandlers {
   onDelete: () => void;
 }
 
+/** Full-size viewer for a comment's captured screenshot. */
+export function openImageLightbox(url: string): void {
+  const close = () => bd.remove();
+  const img = el("img", { class: "ml-lightbox-img", src: url });
+  const bd = backdrop(close);
+  bd.classList.add("ml-lightbox");
+  bd.append(img);
+  document.body.append(bd);
+}
+
 /**
  * Comment layer over a highlight: popover near `rect` on tablet/desktop, a
  * bottom sheet on phone (T-12). Always within the viewport — never clipped.
@@ -205,7 +215,13 @@ export interface LayerHandlers {
 export function openLayer(comment: Comment, rect: DOMRect, h: LayerHandlers): void {
   document.querySelector(".ml-layer-wrap")?.remove();
 
-  const close = () => wrap.remove();
+  // Scoped to this layer's lifetime — created fresh on open, revoked on close,
+  // unlike the sidebar list (which re-renders often and caches its own URLs).
+  let thumbUrl: string | null = null;
+  const close = () => {
+    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+    wrap.remove();
+  };
   const statusText = comment.status === "resolved" ? "다시 열기" : "해결로 표시";
 
   const body = el("div", { class: "ml-layer-body" }, [comment.body || "(내용 없음)"]);
@@ -222,11 +238,21 @@ export function openLayer(comment: Comment, rect: DOMRect, h: LayerHandlers): vo
   ]);
 
   const phone = isPhone();
-  const layer = el("div", { class: phone ? "ml-layer ml-layer--sheet" : "ml-layer ml-layer--popover" }, [
-    meta,
-    body,
-    actions,
-  ]);
+  const layerChildren = [meta];
+  if (comment.screenshot) {
+    thumbUrl = URL.createObjectURL(comment.screenshot);
+    const url = thumbUrl;
+    layerChildren.push(
+      el("img", {
+        class: "ml-layer-thumb",
+        src: url,
+        onclick: (e: Event) => { e.stopPropagation(); openImageLightbox(url); },
+      }),
+    );
+  }
+  layerChildren.push(body, actions);
+
+  const layer = el("div", { class: phone ? "ml-layer ml-layer--sheet" : "ml-layer ml-layer--popover" }, layerChildren);
   if (phone) {
     layer.prepend(el("div", { class: "ml-sheet-grip" }));
   }
