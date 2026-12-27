@@ -15,8 +15,8 @@
     "apk": "JAVA_HOME=\"/Applications/Android Studio.app/Contents/jbr/Contents/Home\" sh -c 'npm run build && npx cap sync android && android/gradlew -p android assembleDebug && echo \"\\nAPK: android/app/build/outputs/apk/debug/app-debug.apk\"'"
   },
   "dependencies": {
-    "@capacitor/filesystem": "^8.1.2",
-    "@capacitor/share": "^8.0.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.3",
     "highlight.js": "^11.10.0",
     "html-to-image": "^1.11.13",
     "idb": "^8.0.0",
@@ -24,9 +24,9 @@
     "pdfjs-dist": "^6.2.108"
   },
   "devDependencies": {
-    "@capacitor/android": "^8.4.0",
-    "@capacitor/cli": "^8.4.0",
-    "@capacitor/core": "^8.4.0",
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
     "@types/markdown-it": "^14.1.2",
     "fake-indexeddb": "^6.2.5",
     "happy-dom": "^20.10.3",
