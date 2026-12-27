@@ -31,7 +31,7 @@ export class PdfSurface implements VisualSurface {
   private rendering: Promise<void> | null = null;
 
   async mount(host: HTMLElement, doc: ReviewDoc): Promise<void> {
-    if (!doc.sourceBlob) throw new Error("PDF 데이터가 없습니다.");
+    if (!doc.sourceBlob) throw new Error("PDF 원본이 없습니다. 상단 '원문 교체'로 원본 PDF를 지정하면 코멘트와 함께 열립니다.");
     this.host = host;
     const data = new Uint8Array(await doc.sourceBlob.arrayBuffer());
     this.loadingTask = pdfjs.getDocument({ data });
@@ -127,7 +127,10 @@ export class PdfSurface implements VisualSurface {
       const host = this.host;
       if (!pdf || !host) return;
       host.replaceChildren();
+      // Published only once complete: comments must never be resolved against a
+      // document that is still missing pages.
       this.pageList = [];
+      const pages: SurfacePage[] = [];
       this.pageCanvases.clear();
 
       for (let n = 1; n <= pdf.numPages; n++) {
@@ -170,7 +173,7 @@ export class PdfSurface implements VisualSurface {
         await textLayer.render();
         this.pageCanvases.set(n, canvas);
 
-        this.pageList.push({
+        pages.push({
           index: n,
           textRoot: textDiv,
           text: () => textDiv.textContent ?? "",
@@ -183,6 +186,7 @@ export class PdfSurface implements VisualSurface {
           },
         });
       }
+      this.pageList = pages;
       this.emit();
     };
 

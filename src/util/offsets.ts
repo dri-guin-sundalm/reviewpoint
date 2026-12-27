@@ -4,8 +4,6 @@
 // those offsets, and apply highlight wrappers across text-node boundaries
 // without disturbing inline elements (e.g. highlight.js code-token spans).
 
-export const CONTEXT_LEN = 32;
-
 /** Owning document of a node — lets these helpers work inside an iframe too. */
 function docOf(node: Node): Document {
   return node.ownerDocument ?? document;
@@ -54,25 +52,6 @@ export function rangeFromOffsets(block: HTMLElement, start: number, end: number)
   r.setStart(a.node, a.offset);
   r.setEnd(b.node, b.offset);
   return r;
-}
-
-export interface QuoteContext {
-  exact: string;
-  prefix: string;
-  suffix: string;
-}
-
-export function quoteContext(
-  blockText: string,
-  start: number,
-  end: number,
-  ctx = CONTEXT_LEN,
-): QuoteContext {
-  return {
-    exact: blockText.slice(start, end),
-    prefix: blockText.slice(Math.max(0, start - ctx), start),
-    suffix: blockText.slice(end, end + ctx),
-  };
 }
 
 /**

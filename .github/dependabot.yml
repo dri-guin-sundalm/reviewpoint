@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Capacitor 패키지는 메이저 버전이 서로 맞아야 한다.
+      capacitor:
+        patterns: ["@capacitor/*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

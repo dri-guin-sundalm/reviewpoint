@@ -31,13 +31,17 @@ hljs.registerAliases(["yml"], { languageName: "yaml" });
 
 // markdown-it with HTML disabled (blocks the XSS the test doc jokes about) and a
 // custom fence renderer that emits a line-numbered, hljs-highlighted code block.
-const md = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: false,
-});
+export function createMarkdown(): MarkdownIt {
+  const md = new MarkdownIt({
+    html: false,
+    linkify: true,
+    breaks: false,
+  });
+  md.renderer.rules.fence = renderFence;
+  return md;
+}
 
-md.renderer.rules.fence = (tokens, idx) => {
+const renderFence: NonNullable<MarkdownIt["renderer"]["rules"]["fence"]> = (tokens, idx) => {
   const token = tokens[idx];
   const code = token.content.replace(/\n$/, "");
   const lang = (token.info || "").trim().split(/\s+/)[0] || "";
@@ -66,6 +70,8 @@ md.renderer.rules.fence = (tokens, idx) => {
     `</div>`
   );
 };
+
+const md = createMarkdown();
 
 /** Render markdown `source` into `container` and assign stable block ids. */
 export function renderMarkdown(container: HTMLElement, source: string): void {

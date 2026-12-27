@@ -1,6 +1,7 @@
-import type { Anchor, QuoteAnchor } from "../types.ts";
-import { textRoot, isCodeBlock } from "../content/text-core.ts";
-import { pointToOffset, quoteContext } from "../util/offsets.ts";
+import type { Anchor, AnchorType, QuoteAnchor } from "../types.ts";
+import { textRoot, textBlocks, isCodeBlock } from "../content/text-core.ts";
+import { pointToOffset } from "../util/offsets.ts";
+import { QuoteIndex, squash } from "./quote-match.ts";
 
 /** Nearest ancestor element carrying a data-block-id. */
 export function blockOf(node: Node | null): HTMLElement | null {
@@ -17,7 +18,32 @@ export interface AnchorDraft {
 }
 
 export interface CreatedAnchor extends AnchorDraft {
+  anchor: QuoteAnchor;
   block: HTMLElement;
+}
+
+/** Anchor for the span [start, end) of `block`'s text, described in its document. */
+export function anchorAt(
+  block: HTMLElement,
+  start: number,
+  end: number,
+  type: AnchorType,
+): CreatedAnchor {
+  const blocks = textBlocks(block.parentElement ?? block);
+  const unit = blocks.findIndex((b) => b.block === block);
+  const anchor: QuoteAnchor = {
+    kind: "quote",
+    type,
+    blockId: block.dataset.blockId!,
+    ...new QuoteIndex(blocks).describe(unit, start, end, type),
+    startOffset: start,
+    endOffset: end,
+  };
+  if (type === "code-inline" || type === "code-line") {
+    anchor.codeStartLine = lineAt(blocks[unit].text, start);
+    anchor.codeEndLine = lineAt(blocks[unit].text, end - 1);
+  }
+  return { anchor, block, quote: anchor.exact };
 }
 
 /** Build an inline (text or code) anchor from a live DOM selection range. */
@@ -28,72 +54,33 @@ export function anchorFromSelection(range: Range): CreatedAnchor | null {
   // Selection must be inside this block's text root (not the code gutter, etc.).
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
 
-  const blockText = root.textContent ?? "";
   let start = pointToOffset(root, range.startContainer, range.startOffset);
   let end = pointToOffset(root, range.endContainer, range.endOffset);
   if (end < start) [start, end] = [end, start];
-  if (end <= start) return null;
+  // Whitespace alone can never be found again — it would be orphaned at birth.
+  if (!squash((root.textContent ?? "").slice(start, end))) return null;
 
-  const { exact, prefix, suffix } = quoteContext(blockText, start, end);
-  const code = isCodeBlock(block);
-  const anchor: QuoteAnchor = {
-    kind: "quote",
-    type: code ? "code-inline" : "inline",
-    blockId: block.dataset.blockId!,
-    exact,
-    prefix,
-    suffix,
-    startOffset: start,
-    endOffset: end,
-  };
-  if (code) {
-    anchor.codeStartLine = lineAt(blockText, start);
-    anchor.codeEndLine = lineAt(blockText, end - 1);
-  }
-  return { anchor, block, quote: exact };
+  return anchorAt(block, start, end, isCodeBlock(block) ? "code-inline" : "inline");
 }
 
 /** Build a whole-block anchor (block-level comment, T-4). */
 export function anchorForBlock(block: HTMLElement): CreatedAnchor {
   const root = textRoot(block) ?? block;
-  const blockText = root.textContent ?? "";
-  const anchor: QuoteAnchor = {
-    kind: "quote",
-    type: "block",
-    blockId: block.dataset.blockId!,
-    exact: blockText,
-    prefix: "",
-    suffix: "",
-    startOffset: 0,
-    endOffset: blockText.length,
-  };
-  return { anchor, block, quote: blockText };
+  return anchorAt(block, 0, (root.textContent ?? "").length, "block");
 }
 
-/** Build a code-line anchor for a 1-based line number (gutter click, T-5). */
+/**
+ * Build a code-line anchor for a 1-based line number (gutter click, T-5).
+ * Null for a blank line: there is no text to find it by.
+ */
 export function anchorForCodeLine(block: HTMLElement, line: number): CreatedAnchor | null {
   const root = textRoot(block);
   if (!root) return null;
-  const blockText = root.textContent ?? "";
-  const lines = blockText.split("\n");
-  if (line < 1 || line > lines.length) return null;
+  const lines = (root.textContent ?? "").split("\n");
+  if (line < 1 || line > lines.length || !squash(lines[line - 1])) return null;
   let start = 0;
   for (let i = 0; i < line - 1; i++) start += lines[i].length + 1; // +1 per newline
-  const end = start + lines[line - 1].length;
-  const { exact, prefix, suffix } = quoteContext(blockText, start, end);
-  const anchor: QuoteAnchor = {
-    kind: "quote",
-    type: "code-line",
-    blockId: block.dataset.blockId!,
-    exact,
-    prefix,
-    suffix,
-    startOffset: start,
-    endOffset: end,
-    codeStartLine: line,
-    codeEndLine: line,
-  };
-  return { anchor, block, quote: exact };
+  return anchorAt(block, start, start + lines[line - 1].length, "code-line");
 }
 
 /** 1-based line number containing char offset `pos` within code text. */

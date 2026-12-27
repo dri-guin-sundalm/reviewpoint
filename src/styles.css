@@ -7,6 +7,7 @@
   --text-dim: #9aa7b4;
   --accent: #4f8cff;
   --danger: #ff6b6b;
+  --uncertain: #ff9f43;
   --code-bg: #0d1117;
 
   /* per-round highlight accents (T-13) */
@@ -23,6 +24,8 @@
 }
 
 * { box-sizing: border-box; }
+/* The attribute must win over any display set below (e.g. .ml-visual-tools). */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   background: var(--bg);
@@ -137,6 +140,16 @@ body {
   border: 1px solid #6b4f1f;
   color: #ffd9a0;
   font-size: 12.5px;
+}
+
+/* The only copy of the user's work is not being written — loudest thing on screen. */
+.ml-storage-error {
+  padding: 10px 14px;
+  background: #4a1a1a;
+  border-bottom: 1px solid var(--danger);
+  color: #ffd5d5;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 /* ── rendered document ──────────────────────────────────────────────────── */
@@ -269,6 +282,7 @@ mark.ml-hl--resolved {
   text-decoration: line-through;
   text-decoration-color: rgba(154, 167, 180, 0.6);
 }
+mark.ml-hl--uncertain { outline: 1.5px dashed var(--uncertain); outline-offset: 1px; }
 mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
 @keyframes ml-flash {
   0%, 100% { outline: 0 solid transparent; }
@@ -301,6 +315,7 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
 .ml-card:hover { border-color: var(--accent); }
 .ml-card--resolved { opacity: 0.72; }
 .ml-card--orphan { border-color: #6b3030; border-style: dashed; }
+.ml-card--uncertain { border-color: var(--uncertain); border-style: dashed; }
 .ml-card-head { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
 .ml-card-ref { font-weight: 700; font-size: 12px; font-family: var(--mono); }
 .ml-card-ref[data-round="A"] { color: var(--round-A); }
@@ -340,6 +355,8 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
 .ml-badge--open { color: var(--round-A); border-color: #6b5f1f; }
 .ml-badge--resolved { color: #8aa0b0; }
 .ml-badge--orphan { color: var(--danger); border-color: #6b3030; }
+.ml-badge--uncertain { color: var(--uncertain); border-color: #6b4a1f; }
+.ml-badge + .ml-badge { margin-left: 0; }
 
 /* ── floating selection toolbar ─────────────────────────────────────────── */
 .ml-seltoolbar { position: fixed; z-index: 60; }
@@ -370,7 +387,7 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
 .ml-modal--wide { width: min(760px, 100%); }
 .ml-modal-head { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
 .ml-modal-label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; margin: 10px 0 5px; }
-.ml-modal-msg { font-size: 14px; margin-bottom: 16px; }
+.ml-modal-msg { font-size: 14px; line-height: 1.5; margin-bottom: 16px; white-space: pre-line; }
 .ml-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .ml-quote {
   background: var(--bg-elev2);
@@ -406,6 +423,24 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
   padding: 10px;
   font-family: inherit;
   font-size: 14px;
+}
+
+/* ── toast ──────────────────────────────────────────────────────────────── */
+.ml-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-elev2);
+  border: 1px solid var(--accent);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  font-size: 13px;
+  z-index: 110;
+  pointer-events: none;
 }
 
 /* ── document switcher panel ─────────────────────────────────────────────── */
@@ -585,6 +620,7 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
   background: rgba(120, 130, 140, 0.28);
   box-shadow: none;
 }
+.ml-ov-hl--uncertain { outline: 2px dashed var(--uncertain); }
 .ml-ov-hl--sel { box-shadow: 0 0 0 2px var(--accent) inset; }
 
 /* pins are the interactive affordance */
@@ -608,7 +644,7 @@ mark.ml-hl--flash { animation: ml-flash 1.1s ease; }
   justify-content: center;
 }
 .ml-ov-pin--resolved { background: #7f8c8d; color: #fff; }
-.ml-ov-pin--orphan { background: var(--danger); color: #fff; border-style: dashed; }
+.ml-ov-pin--uncertain { background: var(--uncertain); border-style: dashed; }
 .ml-ov-pin--sel { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 6; }
 .ml-ov--flash { animation: ml-ov-flash 1.1s ease; }
 @keyframes ml-ov-flash {

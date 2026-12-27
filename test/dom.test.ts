@@ -167,3 +167,106 @@ test("T-4: block-level highlight covers the whole block", () => {
   assert.equal(orphaned.length, 0);
   assert.ok(container.querySelector('mark[data-comment-id="c-blk"]'));
 });
+
+// ── regressions from the 2026-12 review ─────────────────────────────────────
+const { anchorForBlock, anchorForCodeLine } = await import("../src/anchor/create.ts");
+
+function blockWith(text: string, nth = 0): HTMLElement {
+  return (Array.from(container.children) as HTMLElement[]).filter((b) => b.textContent!.includes(text))[nth];
+}
+function commentOn(created: { anchor: Comment["anchor"]; quote: string }): Comment {
+  return {
+    id: "c-x", round: "A", ref: "A.1", body: "", status: "open", orphaned: false,
+    anchor: created.anchor, quote: created.quote, createdAt: 1, updatedAt: 1,
+  };
+}
+/** Render `source`, re-apply `c`, and return the text its highlight covers. */
+function reapply(source: string, c: Comment): string {
+  renderMarkdown(container, source);
+  applyHighlights(container, [c]);
+  return [...container.querySelectorAll('mark[data-comment-id="c-x"]')].map((m) => m.textContent).join("");
+}
+
+const RECIPE = `# 된장찌개
+
+냄비에 물 두 컵을 붓고 된장을 푼다.
+
+재료를 넣고 중불에서 5분간 끓인다.
+
+두부를 넣고 한소끔 더 끓인다.
+
+마지막에 대파를 올린다.
+`;
+
+test("block comment survives a typo fix inside the block", () => {
+  renderMarkdown(container, RECIPE);
+  const c = commentOn(anchorForBlock(blockWith("중불에서")));
+  assert.equal(reapply(RECIPE.replace("5분간", "6분간"), c), "재료를 넣고 중불에서 6분간 끓인다.");
+  assert.equal(c.orphaned, false);
+  assert.equal(c.uncertain, false, "nearly identical and in place → no need to ask");
+});
+
+test("block comment survives text appended to the block", () => {
+  renderMarkdown(container, RECIPE);
+  const c = commentOn(anchorForBlock(blockWith("중불에서")));
+  reapply(RECIPE.replace("5분간 끓인다.", "5분간 끓인다. 거품은 걷어 내고, 바닥이 눌지 않게 가끔 젓는다."), c);
+  assert.equal(c.orphaned, false);
+});
+
+test("block comment on a deleted block orphans instead of moving to a lookalike", () => {
+  const src = "# 양념\n\n소금 한 작은술을 넣는다.\n\n설탕 한 작은술을 넣는다.\n\n잘 섞는다.\n";
+  renderMarkdown(container, src);
+  const c = commentOn(anchorForBlock(blockWith("소금")));
+  assert.equal(reapply(src.replace("소금 한 작은술을 넣는다.\n\n", ""), c), "");
+  assert.equal(c.orphaned, true);
+});
+
+test("block comment stays on its copy when an identical block is inserted before it", () => {
+  const src = "# 가\n\n첫 단락 이야기.\n\n섞는다.\n\n# 나\n\n둘째 단락 이야기.\n";
+  renderMarkdown(container, src);
+  const c = commentOn(anchorForBlock(blockWith("섞는다")));
+  renderMarkdown(container, `섞는다.\n\n새로 들어온 도입부 단락이다.\n\n${src}`);
+  applyHighlights(container, [c]);
+  assert.equal(c.orphaned, false);
+  const mark = container.querySelector('mark[data-comment-id="c-x"]')!;
+  assert.equal(mark.closest("[data-block-id]"), blockWith("섞는다", 1), "the second copy is the original");
+});
+
+test("block comments saved by older versions gain context while still in place", () => {
+  renderMarkdown(container, RECIPE);
+  const block = blockWith("중불에서");
+  const text = block.textContent!;
+  const c = commentOn({
+    quote: text,
+    anchor: { kind: "quote", type: "block", blockId: block.dataset.blockId!, exact: text, prefix: "", suffix: "", startOffset: 0, endOffset: text.length },
+  });
+  reapply(RECIPE, c); // opened once, unchanged
+  reapply(RECIPE.replace("5분간", "6분간"), c);
+  assert.equal(c.orphaned, false);
+  assert.equal(c.uncertain, false);
+});
+
+test("inline comment follows its sentence into another block", () => {
+  renderMarkdown(container, RECIPE);
+  const c = commentOn(anchorFromSelection(rangeOver(container, "중불에서 5분간"))!);
+  const merged = RECIPE.replace("푼다.\n\n재료를", "푼다. 재료를");
+  assert.equal(reapply(merged, c), "중불에서 5분간");
+  assert.equal(c.uncertain, false);
+});
+
+test("a repeated short phrase whose own block is untouched stays put", () => {
+  const src = "# 가\n\n소금 넣기.\n\n# 나\n\n후추 다음 소금 넣기.\n";
+  renderMarkdown(container, src);
+  const c = commentOn(anchorFromSelection(rangeOver(container, "소금", 1))!);
+  assert.equal(reapply(src.replace("# 나", "# 전혀 다른 제목으로 바뀜\n\n사이에 낀 새 단락"), c), "소금");
+  assert.equal(c.orphaned, false);
+});
+
+test("blank code lines get no anchor (it could never be found again)", () => {
+  renderMarkdown(container, "```js\nconst a = 1;\n\nconst b = 2;\n```\n");
+  const block = container.querySelector<HTMLElement>(".ml-codeblock")!;
+  assert.equal(anchorForCodeLine(block, 2), null);
+  const third = anchorForCodeLine(block, 3)!;
+  assert.equal(third.quote, "const b = 2;");
+  assert.equal(third.anchor.codeStartLine, 3);
+});

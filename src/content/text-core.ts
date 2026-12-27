@@ -1,4 +1,5 @@
 import { hash } from "../util/hash.ts";
+import type { TextUnit } from "../anchor/quote-match.ts";
 
 // Format-agnostic DOM helpers shared by every text-based content adapter
 // (markdown, html, …). The anchoring engine (create/reanchor/apply) builds on
@@ -23,19 +24,41 @@ export function isCodeBlock(block: HTMLElement): boolean {
 }
 
 /**
- * Assign a stable, unique data-block-id to every top-level block in `container`.
- * Same content → same ids on every re-render (T-2): the id is a content hash of
- * the block, with an ordinal suffix only on collisions.
+ * Stable, unique ids for a document's top-level blocks. Same content → same ids
+ * on every re-render (T-2): the id is a content hash of the block, with an
+ * ordinal suffix only on collisions.
  */
-export function assignBlockIds(container: HTMLElement): void {
+export function blockIds(blocks: { tag: string; text: string }[]): string[] {
   const seen = new Map<string, number>();
-  for (const el of Array.from(container.children) as HTMLElement[]) {
-    const root = textRoot(el) ?? el;
-    const base = hash(`${el.tagName}:${(root.textContent ?? "").trim()}`);
+  return blocks.map(({ tag, text }) => {
+    const base = hash(`${tag}:${text.trim()}`);
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
-    el.dataset.blockId = count === 0 ? base : `${base}-${count}`;
-  }
+    return count === 0 ? base : `${base}-${count}`;
+  });
+}
+
+/** Assign a data-block-id to every top-level block in `container`. */
+export function assignBlockIds(container: HTMLElement): void {
+  const blocks = Array.from(container.children) as HTMLElement[];
+  const ids = blockIds(
+    blocks.map((el) => ({ tag: el.tagName, text: (textRoot(el) ?? el).textContent ?? "" })),
+  );
+  blocks.forEach((el, i) => (el.dataset.blockId = ids[i]));
+}
+
+/** A rendered block together with the text its anchors are measured against. */
+export interface TextBlock extends TextUnit {
+  block: HTMLElement;
+  root: HTMLElement;
+}
+
+/** Every block of a rendered document, in order — the units anchors resolve in. */
+export function textBlocks(container: HTMLElement): TextBlock[] {
+  return (Array.from(container.children) as HTMLElement[]).map((block) => {
+    const root = textRoot(block) ?? block;
+    return { id: block.dataset.blockId ?? "", text: root.textContent ?? "", block, root };
+  });
 }
 
 export function findBlock(container: HTMLElement, blockId: string): HTMLElement | null {

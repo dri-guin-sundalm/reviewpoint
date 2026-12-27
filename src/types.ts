@@ -25,6 +25,18 @@ export interface QuoteAnchor {
   prefix: string;
   /** ~32 chars immediately after `exact`. */
   suffix: string;
+  /**
+   * How many times `exact` occurred in the document when it was anchored. 1 means
+   * the words identify the spot even if everything around them is rewritten; more
+   * means only the context can (T-11). Absent on anchors made before this existed.
+   */
+  occurrences?: number;
+  /**
+   * How many OTHER places had the same words in the same context back then (a
+   * sentence repeated verbatim). If one of them is gone later, nothing in the
+   * text says whether it was this one.
+   */
+  lookalikes?: number;
   /** Char offsets of the selection within the container's textContent. */
   startOffset: number;
   endOffset: number;
@@ -39,8 +51,8 @@ export interface QuoteAnchor {
  *
  * Coordinates are normalized (0..1) against the page box, so they survive zoom
  * and window resizing. They can NOT be verified against content the way a quote
- * can, so a source change may silently shift the target: the UI marks these as
- * position-only and warns when the document changes.
+ * can, so a source change may silently shift the target: a pin whose
+ * `sourceHash` no longer matches the document is flagged for confirmation.
  */
 export interface PointAnchor {
   kind: "point";
@@ -51,6 +63,8 @@ export interface PointAnchor {
   yPct: number;
   /** Text found at/near the point when it was created — context for humans + agents. */
   near: string;
+  /** `ReviewDoc.sourceHash` of the version the pin was placed on. */
+  sourceHash?: string;
 }
 
 export type Anchor = QuoteAnchor | PointAnchor;
@@ -79,6 +93,12 @@ export interface Comment {
    * comment that loses its target still reports as resolved once it returns.
    */
   orphaned: boolean;
+  /**
+   * Derived alongside `orphaned`: a position was found, but on weak evidence
+   * (wording edited, context rewritten, pin on a newer version). Attaching to the
+   * wrong sentence misleads worse than an orphan does, so these ask for a look.
+   */
+  uncertain?: boolean;
   anchor: Anchor;
   createdAt: number;
   updatedAt: number;
@@ -98,6 +118,11 @@ export interface Comment {
 export interface Round {
   id: string; // "A", "B", ...
   label: string; // "1차 리뷰 (A)"
+  /**
+   * Ordinal the next comment in this round gets. Only ever grows: a ref that was
+   * handed to someone (A.3) must never come to mean a different comment.
+   */
+  nextRef: number;
   createdAt: number;
 }
 
@@ -139,7 +164,7 @@ export interface ReviewDoc {
    * it is strictly opt-in, per document, and only sane for your own projects.
    */
   allowScripts?: boolean;
-  /** Hash of the source at last save — change signals possible re-anchor drift. */
+  /** Fingerprint of the source, bytes and assets included — identifies a version. */
   sourceHash: string;
   rounds: Round[];
   activeRound: string;

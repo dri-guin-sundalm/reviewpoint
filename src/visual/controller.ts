@@ -1,11 +1,11 @@
-import type { Comment, PointAnchor, QuoteAnchor, ReviewDoc } from "../types.ts";
+import type { Anchor, Comment, PointAnchor, QuoteAnchor, ReviewDoc } from "../types.ts";
 import { isPointAnchor } from "../types.ts";
 import type { SurfacePage, VisualSurface } from "./surface.ts";
 import { HtmlSurface } from "./html-surface.ts";
 import { PdfSurface } from "./pdf-surface.ts";
 import { Overlay } from "./overlay.ts";
-import { findByQuote } from "../anchor/quote-match.ts";
-import { quoteContext } from "../util/offsets.ts";
+import { QuoteIndex, squash } from "../anchor/quote-match.ts";
+import { trackQuote } from "../anchor/reanchor.ts";
 import { el } from "../ui/dom.ts";
 import { padRect, rectAroundPoint } from "./screenshot.ts";
 
@@ -21,8 +21,8 @@ export interface VisualHandlers {
   onCreatePoint(anchor: PointAnchor, near: string, screenshot: Promise<Blob | null>): void;
   /** An existing comment's mark was activated. */
   onActivate(comment: Comment): void;
-  /** Orphan set changed after a repaint. */
-  onOrphanChange(orphaned: Comment[]): void;
+  /** Every comment's `orphaned`/`uncertain` flag was just re-derived. */
+  onTracked(): void;
 }
 
 /**
@@ -40,6 +40,10 @@ export class VisualController {
   private overlay: Overlay | null = null;
   private canvas: HTMLElement | null = null;
   private comments: Comment[] = [];
+  /** Version of the mounted source, to tell pins placed on an older one apart. */
+  private sourceHash = "";
+  /** Bumped per mount so a slow one that was superseded can't take over. */
+  private mountGen = 0;
   private selectedId: string | null = null;
   private pinMode = false;
   private unsubscribe: (() => void) | null = null;
@@ -76,10 +80,15 @@ export class VisualController {
     this.repaint();
   }
 
-  /** Mount the surface for `doc` and paint its comments. */
-  async mount(doc: ReviewDoc, comments: Comment[]): Promise<void> {
+  /**
+   * Mount the surface for `doc` and paint its comments. Resolves to false when a
+   * newer mount (or teardown) superseded this one while it was loading.
+   */
+  async mount(doc: ReviewDoc, comments: Comment[]): Promise<boolean> {
     this.teardown();
+    const gen = this.mountGen;
     this.comments = comments;
+    this.sourceHash = doc.sourceHash;
 
     // .ml-visual is the positioned canvas that overlay coordinates are measured
     // against. The surface renders into its OWN child: a surface may rebuild its
@@ -93,7 +102,16 @@ export class VisualController {
 
     const surface: VisualSurface = doc.contentType === "pdf" ? new PdfSurface() : new HtmlSurface();
     this.surface = surface;
-    await surface.mount(content, doc);
+    try {
+      await surface.mount(content, doc);
+    } catch (err) {
+      if (gen !== this.mountGen) return false;
+      throw err;
+    }
+    if (gen !== this.mountGen) {
+      surface.destroy();
+      return false;
+    }
 
     this.overlay = new Overlay(canvas);
     this.unsubscribe = surface.onGeometryChange(() => this.queueRepaint());
@@ -104,6 +122,7 @@ export class VisualController {
 
     this.setPinMode(this.pinMode);
     this.repaint();
+    return true;
   }
 
   setComments(comments: Comment[]): void {
@@ -118,6 +137,7 @@ export class VisualController {
   }
 
   teardown(): void {
+    this.mountGen++;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.unsubscribeSel?.();
@@ -151,10 +171,13 @@ export class VisualController {
   repaint(): void {
     const overlay = this.overlay;
     const surface = this.surface;
-    if (!overlay || !surface) return;
+    const pages = surface?.pages() ?? [];
+    // No pages means the surface is mid-render (PDF zoom) — judging comments
+    // against that would report every one of them as lost.
+    if (!overlay || pages.length === 0) return;
     overlay.clear();
 
-    const orphaned: Comment[] = [];
+    const index = this.indexOf(pages);
     // Draw resolved first so an open highlight wins where they overlap.
     const ordered = [...this.comments].sort((a, b) =>
       a.status === b.status ? 0 : a.status === "resolved" ? -1 : 1,
@@ -164,49 +187,60 @@ export class VisualController {
       const selected = c.id === this.selectedId;
       if (isPointAnchor(c.anchor)) {
         const page = this.pageFor(c.anchor.page);
-        if (!page) {
-          c.orphaned = true;
-          orphaned.push(c);
-          continue;
-        }
-        c.orphaned = false;
+        c.orphaned = !page;
+        // Coordinates can't be checked against content, so on a newer version of
+        // the document the pin may be pointing at something else entirely.
+        c.uncertain =
+          !!page && c.anchor.sourceHash !== undefined && c.anchor.sourceHash !== this.sourceHash;
+        if (!page) continue;
         overlay.paintPin(c, page.rect(), c.anchor.xPct, c.anchor.yPct, selected);
         continue;
       }
 
-      const hit = this.resolveQuote(c.anchor);
-      if (!hit) {
-        c.orphaned = true;
-        orphaned.push(c);
-        continue;
-      }
-      c.orphaned = false;
-      overlay.paintHighlight(c, hit.page.rectsFor(hit.start, hit.end), selected);
+      const hit = trackQuote(index, c, c.anchor);
+      if (hit) overlay.paintHighlight(c, pages[hit.unit].rectsFor(hit.start, hit.end), selected);
     }
 
-    this.handlers.onOrphanChange(orphaned);
+    this.handlers.onTracked();
+  }
+
+  /**
+   * Re-describe `anchor` at the place it currently resolves to — what accepting an
+   * uncertain position means. Null when it doesn't resolve.
+   */
+  anchorHere(anchor: Anchor): Anchor | null {
+    if (isPointAnchor(anchor)) return { ...anchor, sourceHash: this.sourceHash };
+    const pages = this.surface?.pages() ?? [];
+    const index = this.indexOf(pages);
+    const hit = index.find(anchor);
+    return hit && this.quoteAnchor(pages, index, hit.unit, hit.start, hit.end);
+  }
+
+  /** All pages at once: an edit can push a PDF quote onto another page. */
+  private indexOf(pages: SurfacePage[]): QuoteIndex {
+    return new QuoteIndex(pages.map((p) => ({ id: String(p.index), text: p.text() })));
+  }
+
+  private quoteAnchor(
+    pages: SurfacePage[],
+    index: QuoteIndex,
+    unit: number,
+    start: number,
+    end: number,
+  ): QuoteAnchor {
+    return {
+      kind: "quote",
+      type: "inline",
+      blockId: "",
+      page: pages[unit].index,
+      ...index.describe(unit, start, end, "inline"),
+      startOffset: start,
+      endOffset: end,
+    };
   }
 
   private pageFor(index: number): SurfacePage | null {
     return this.surface?.pages().find((p) => p.index === index) ?? null;
-  }
-
-  /**
-   * Find a quote anchor in the current document: its own page first, then any
-   * page (a PDF edit can shift content across pages). Failure → orphan, never a
-   * forced attach — same rule as the text-document path.
-   */
-  private resolveQuote(
-    anchor: QuoteAnchor,
-  ): { page: SurfacePage; start: number; end: number } | null {
-    const pages = this.surface?.pages() ?? [];
-    const own = anchor.page != null ? this.pageFor(anchor.page) : null;
-    const search = own ? [own, ...pages.filter((p) => p !== own)] : pages;
-    for (const page of search) {
-      const hit = findByQuote(page.text(), anchor);
-      if (hit) return { page, ...hit };
-    }
-    return null;
   }
 
   // ── interaction ─────────────────────────────────────────────────────────
@@ -243,19 +277,9 @@ export class VisualController {
     const sel = surface?.selection();
     this.hideToolbar();
     if (!sel || !surface) return;
-    const text = sel.page.text();
-    const { exact, prefix, suffix } = quoteContext(text, sel.start, sel.end);
-    const anchor: QuoteAnchor = {
-      kind: "quote",
-      type: "inline",
-      blockId: "",
-      page: sel.page.index,
-      exact,
-      prefix,
-      suffix,
-      startOffset: sel.start,
-      endOffset: sel.end,
-    };
+    const pages = surface.pages();
+    const anchor = this.quoteAnchor(pages, this.indexOf(pages), pages.indexOf(sel.page), sel.start, sel.end);
+    if (!squash(anchor.exact)) return;
 
     // Capture with the actual selection shape (before clearSelection wipes the
     // rects), padded so the crop shows surrounding context, not a bare sliver.
@@ -263,7 +287,7 @@ export class VisualController {
     const screenshot = surface.captureRect(target).catch(() => null);
 
     this.surface?.clearSelection();
-    this.handlers.onCreateQuote(anchor, exact, screenshot);
+    this.handlers.onCreateQuote(anchor, anchor.exact, screenshot);
   }
 
   private onCanvasClick(e: MouseEvent): void {
@@ -289,6 +313,7 @@ export class VisualController {
         xPct: clamp01((e.clientX - box.x) / box.width),
         yPct: clamp01((e.clientY - box.y) / box.height),
         near,
+        sourceHash: this.sourceHash,
       };
       // A pin has no natural extent (it's a point), so capture a small fixed
       // box around the click instead of an empty rect.

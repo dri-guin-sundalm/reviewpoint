@@ -192,10 +192,76 @@ export function confirmDialog(message: string): Promise<boolean> {
   });
 }
 
+/** A message that needs no decision — just an acknowledgement. */
+export function noticeDialog(message: string): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      bd.remove();
+      resolve();
+    };
+    const ok = el("button", { class: "ml-btn ml-btn--primary", textContent: "확인", onclick: finish });
+    const bd = backdrop(finish);
+    bd.append(
+      el("div", { class: "ml-modal ml-modal--narrow" }, [
+        el("div", { class: "ml-modal-msg" }, [message]),
+        el("div", { class: "ml-modal-actions" }, [ok]),
+      ]),
+    );
+    document.body.append(bd);
+    ok.focus();
+  });
+}
+
+/** Pick one of several named options; null when dismissed. */
+export function openChoice<T extends string>(
+  heading: string,
+  options: { value: T; label: string }[],
+): Promise<T | null> {
+  return new Promise((resolve) => {
+    const finish = (val: T | null) => {
+      bd.remove();
+      resolve(val);
+    };
+    const bd = backdrop(() => finish(null));
+    bd.append(
+      el("div", { class: "ml-modal ml-modal--narrow" }, [
+        el("div", { class: "ml-modal-msg" }, [heading]),
+        el("div", { class: "ml-modal-actions" }, [
+          el("button", { class: "ml-btn ml-btn--ghost", textContent: "취소", onclick: () => finish(null) }),
+          ...options.map(({ value, label }) =>
+            el("button", { class: "ml-btn ml-btn--primary", textContent: label, onclick: () => finish(value) }),
+          ),
+        ]),
+      ]),
+    );
+    document.body.append(bd);
+  });
+}
+
+/** Transient status line; a new one replaces the previous. */
+export function showToast(message: string): void {
+  document.querySelector(".ml-toast")?.remove();
+  const toast = el("div", { class: "ml-toast", role: "status" }, [message]);
+  document.body.append(toast);
+  setTimeout(() => toast.remove(), 6000);
+}
+
 export interface LayerHandlers {
+  /** Accept the position of an uncertain comment. */
+  onConfirm: () => void;
   onEdit: () => void;
   onToggleStatus: () => void;
   onDelete: () => void;
+}
+
+/** Status badges, position trouble first. */
+export function commentBadges(c: Comment): HTMLElement[] {
+  if (c.orphaned) return [el("span", { class: "ml-badge ml-badge--orphan" }, ["🔴 위치 못 찾음"])];
+  const status = el("span", { class: `ml-badge ml-badge--${c.status}` }, [
+    c.status === "resolved" ? "해결" : "열림",
+  ]);
+  if (!c.uncertain) return [status];
+  return [el("span", { class: "ml-badge ml-badge--uncertain" }, ["🟠 위치 확인 필요"]), status];
 }
 
 /** Full-size viewer for a comment's captured screenshot. */
@@ -226,12 +292,13 @@ export function openLayer(comment: Comment, rect: DOMRect, h: LayerHandlers): vo
 
   const body = el("div", { class: "ml-layer-body" }, [comment.body || "(내용 없음)"]);
   const meta = el("div", { class: "ml-layer-meta" }, [
-    el("span", { class: `ml-badge ml-badge--${comment.orphaned ? "orphan" : comment.status}` }, [
-      comment.orphaned ? "위치 못 찾음" : comment.status === "resolved" ? "해결" : "열림",
-    ]),
+    ...commentBadges(comment),
     el("span", { class: "ml-layer-ref", textContent: comment.ref }),
   ]);
   const actions = el("div", { class: "ml-layer-actions" }, [
+    ...(comment.uncertain
+      ? [el("button", { class: "ml-btn ml-btn--sm ml-btn--primary", textContent: "위치 맞음", onclick: () => { close(); h.onConfirm(); } })]
+      : []),
     el("button", { class: "ml-btn ml-btn--sm", textContent: "편집", onclick: () => { close(); h.onEdit(); } }),
     el("button", { class: "ml-btn ml-btn--sm", textContent: statusText, onclick: () => { close(); h.onToggleStatus(); } }),
     el("button", { class: "ml-btn ml-btn--sm ml-btn--danger", textContent: "삭제", onclick: () => { close(); h.onDelete(); } }),

@@ -1,7 +1,9 @@
-import type { Comment } from "../types.ts";
-import { isVisualType } from "../types.ts";
-import { store, newDoc, SEED_SOURCE } from "../store/store.ts";
-import { clearAll } from "../store/db.ts";
+import type { Anchor, Comment, ContentType, ReviewDoc } from "../types.ts";
+import { isQuoteAnchor, isVisualType } from "../types.ts";
+import { store, newDoc } from "../store/store.ts";
+import { setBlockedHandler } from "../store/db.ts";
+import { fingerprint, type SourceContent } from "../content/source.ts";
+import { textBlocks } from "../content/text-core.ts";
 import {
   rendererFor,
   CONTENT_LABEL,
@@ -10,7 +12,9 @@ import {
   titleFromFilename,
 } from "../content/registry.ts";
 import { applyHighlights, flashHighlight } from "../highlight/apply.ts";
+import { QuoteIndex } from "../anchor/quote-match.ts";
 import {
+  anchorAt,
   anchorFromSelection,
   anchorForBlock,
   anchorForCodeLine,
@@ -20,12 +24,22 @@ import {
 import { VisualController } from "../visual/controller.ts";
 import { anchorLabel, isCodeAnchor } from "../anchor/label.ts";
 import { exportMarkdown } from "../export/markdown.ts";
-import { exportJson, importJson } from "../export/json.ts";
+import { exportJson, importJson, jsonOmitsSource, keepLocalSource } from "../export/json.ts";
 import { downloadText, pickFile, pickFolder } from "../util/file.ts";
 import { el, clear, isPhone, truncate, safeName } from "./dom.ts";
-import { openCommentModal, openTextModal, confirmDialog, openLayer, openModalShell, openPrompt, openImageLightbox } from "./overlays.ts";
-
-
+import {
+  openCommentModal,
+  openTextModal,
+  confirmDialog,
+  noticeDialog,
+  openChoice,
+  showToast,
+  commentBadges,
+  openLayer,
+  openModalShell,
+  openPrompt,
+  openImageLightbox,
+} from "./overlays.ts";
 
 export class App {
   private root: HTMLElement;
@@ -33,6 +47,7 @@ export class App {
   private listEl!: HTMLElement;
   private roundsEl!: HTMLElement;
   private warnEl!: HTMLElement;
+  private storageEl!: HTMLElement;
   private countEl!: HTMLElement;
   private typeBadge!: HTMLElement;
   private toolbar!: HTMLElement;
@@ -40,7 +55,12 @@ export class App {
   private debug = localStorage.getItem("ml.debug") === "1";
   /** Visual-mode driver; null while a text document is open. */
   private visual: VisualController | null = null;
-  private mountedDocId: string | null = null;
+  /** What the visual surface currently shows — see surfaceKey(). */
+  private mountedKey: string | null = null;
+  /** Settles once the latest render has reached the visual surface. */
+  private visualReady: Promise<void> = Promise.resolve();
+  /** Position flags the sidebar was last drawn with. */
+  private shownFlags = "";
   private visualTools!: HTMLElement;
   private pinBtn!: HTMLButtonElement;
   private scriptsBtn!: HTMLButtonElement;
@@ -55,6 +75,12 @@ export class App {
     this.wireSelection();
     this.wireDocEvents();
     store.subscribe(() => this.render());
+    store.onSaveError((err) => this.showStorageProblem(err && saveFailureMessage(err)));
+  }
+
+  private showStorageProblem(message: string | null): void {
+    this.storageEl.hidden = !message;
+    this.storageEl.textContent = message ?? "";
   }
 
   // ── shell ──────────────────────────────────────────────────────────────
@@ -63,6 +89,7 @@ export class App {
     this.listEl = el("div", { id: "ml-comment-list", class: "ml-list" });
     this.roundsEl = el("div", { class: "ml-rounds" });
     this.warnEl = el("div", { class: "ml-warning", hidden: true });
+    this.storageEl = el("div", { class: "ml-storage-error", hidden: true, role: "alert" });
     this.countEl = el("span", { class: "ml-count" });
     this.typeBadge = el("span", { class: "ml-type-badge ml-type-badge--bar" });
     this.pinBtn = el("button", { class: "ml-btn ml-btn--sm", textContent: "📌 위치 핀" });
@@ -91,6 +118,7 @@ export class App {
       el("div", { class: "ml-actions" }, [
         this.actionBtn("📁 문서", () => this.openDocPanel()),
         this.actionBtn("원문 편집", () => this.editSource()),
+        this.actionBtn("🔁 원문 교체", () => this.replaceSourceFile()),
         this.actionBtn("📂 파일 열기", () => this.openContentFile()),
         this.actionBtn("📁 폴더 열기", () => this.openContentFolder()),
         this.actionBtn("⬇ .review.md", () => this.exportMd()),
@@ -109,7 +137,7 @@ export class App {
     const main = el("main", { class: "ml-main" }, [docPane, sidebar]);
 
     clear(this.root);
-    this.root.append(topbar, main, this.toolbar);
+    this.root.append(topbar, this.storageEl, main, this.toolbar);
   }
 
   private actionBtn(label: string, onClick: () => void, extra = ""): HTMLElement {
@@ -117,7 +145,15 @@ export class App {
   }
 
   async start(): Promise<void> {
+    let blocked = false;
+    setBlockedHandler(() => {
+      blocked = true;
+      this.showStorageProblem(
+        "다른 탭에 열린 이전 버전의 마크리뷰가 저장소를 쓰고 있습니다. 그 탭을 닫으면 이어서 열립니다.",
+      );
+    });
     await store.init();
+    if (blocked) this.showStorageProblem(null);
     this.render();
   }
 
@@ -132,36 +168,47 @@ export class App {
     const type = store.doc.contentType;
     this.typeBadge.textContent = CONTENT_LABEL[type] ?? "MD";
     this.renderRounds();
-    this.renderSidebar();
     this.updateModeUi();
 
     if (isVisualType(type)) {
-      void this.renderVisual();
+      this.renderSidebar();
+      this.showAnchorWarning();
+      this.visualReady = this.renderVisual();
       return;
     }
 
     this.teardownVisual();
     rendererFor(type)(this.docEl, store.doc.sourceText);
-    const { orphaned } = applyHighlights(this.docEl, store.doc.comments);
+    applyHighlights(this.docEl, store.doc.comments);
     this.docEl.classList.toggle("ml-debug", this.debug);
     this.injectBlockHandles();
-    this.showOrphanWarning(orphaned.length);
+    // After highlighting: that pass is what decides each card's position badge.
+    this.renderSidebar();
+    this.showAnchorWarning();
   }
 
-  private showOrphanWarning(count: number): void {
-    if (count > 0) {
-      this.warnEl.hidden = false;
-      this.warnEl.textContent = `⚠️ 원문 변경으로 ${count}개 코멘트가 위치를 잃었습니다 · sourceHash: ${store.doc.sourceHash}`;
-    } else {
-      this.warnEl.hidden = true;
-    }
+  private showAnchorWarning(): void {
+    const { orphaned, uncertain } = countPositions(store.doc.comments);
+    const parts = [
+      orphaned > 0 ? `${orphaned}개 코멘트가 위치를 잃었습니다` : "",
+      uncertain > 0 ? `${uncertain}개 코멘트는 붙은 위치가 맞는지 확인이 필요합니다` : "",
+    ].filter(Boolean);
+    this.warnEl.hidden = parts.length === 0;
+    this.warnEl.textContent = `⚠️ 원문 변경으로 ${parts.join(" · ")}`;
+    this.warnEl.title = `sourceHash: ${store.doc.sourceHash}`;
+  }
+
+  /** The visual surface re-derived every comment's position flags. */
+  private onTracked(): void {
+    if (positionFlags(store.doc.comments) !== this.shownFlags) this.renderSidebar();
+    this.showAnchorWarning();
   }
 
   // ── visual mode ─────────────────────────────────────────────────────────
   /**
-   * Mount the visual surface once per document, then only push comment updates —
-   * remounting on every store change would reload the iframe / re-render every
-   * PDF page and lose scroll position.
+   * Mount the visual surface once per document version, then only push comment
+   * updates — remounting on every store change would reload the iframe /
+   * re-render every PDF page and lose scroll position.
    */
   private async renderVisual(): Promise<void> {
     const doc = store.doc;
@@ -176,16 +223,18 @@ export class App {
             screenshot,
           ),
         onActivate: (c) => this.openCommentLayer(c),
-        onOrphanChange: (orphaned) => this.showOrphanWarning(orphaned.length),
+        onTracked: () => this.onTracked(),
       });
     }
 
-    if (this.mountedDocId !== doc.id) {
-      this.mountedDocId = doc.id;
+    const key = surfaceKey(doc);
+    if (this.mountedKey !== key) {
+      this.mountedKey = key;
       try {
-        await this.visual.mount(doc, doc.comments);
+        // Superseded by a newer mount: that one owns the screen now.
+        if (!(await this.visual.mount(doc, doc.comments))) return;
       } catch (err) {
-        this.mountedDocId = null;
+        this.mountedKey = null;
         this.docEl.replaceChildren(
           el("div", { class: "ml-empty" }, [`문서를 열지 못했습니다: ${(err as Error).message}`]),
         );
@@ -199,7 +248,7 @@ export class App {
   private teardownVisual(): void {
     this.visual?.teardown();
     this.visual = null;
-    this.mountedDocId = null;
+    this.mountedKey = null;
   }
 
   /** Show pin-mode / zoom / scripts controls only where they apply. */
@@ -234,15 +283,8 @@ export class App {
       );
       if (!ok) return;
     }
+    // Part of surfaceKey(), so this remounts: sandbox only takes effect on load.
     store.setAllowScripts(turningOn);
-    // The sandbox attribute only takes effect on load → remount the surface.
-    this.remountVisual();
-  }
-
-  /** Force the visual surface to rebuild on the next render. */
-  private remountVisual(): void {
-    this.mountedDocId = null;
-    void this.renderVisual();
   }
 
   private togglePinMode(): void {
@@ -292,6 +334,7 @@ export class App {
   private renderSidebar(): void {
     clear(this.listEl);
     const comments = store.doc.comments;
+    this.shownFlags = positionFlags(comments);
     this.countEl.textContent = `${comments.length}개`;
     if (comments.length === 0) {
       this.listEl.append(el("div", { class: "ml-empty" }, ["선택하거나 블록/줄을 눌러 코멘트를 추가하세요."]));
@@ -310,14 +353,10 @@ export class App {
   }
 
   private commentCard(c: Comment): HTMLElement {
-    const badge = c.orphaned
-      ? el("span", { class: "ml-badge ml-badge--orphan" }, ["🔴 위치 못 찾음"])
-      : el("span", { class: `ml-badge ml-badge--${c.status}` }, [c.status === "resolved" ? "해결" : "열림"]);
-
     const head = el("div", { class: "ml-card-head" }, [
       el("span", { class: "ml-card-ref", dataset: { round: c.round } }, [c.ref]),
       el("span", { class: "ml-card-type" }, [anchorLabel(c.anchor)]),
-      badge,
+      ...commentBadges(c),
     ]);
     const quote = el(
       "div",
@@ -327,6 +366,9 @@ export class App {
     const thumb = this.thumbUrl(c);
     const body = el("div", { class: "ml-card-body" }, [c.body || "(내용 없음)"]);
     const actions = el("div", { class: "ml-card-actions" }, [
+      ...(c.uncertain
+        ? [el("button", { class: "ml-btn ml-btn--xs ml-btn--primary", textContent: "위치 맞음", onclick: (e: Event) => { e.stopPropagation(); this.confirmPosition(c); } })]
+        : []),
       el("button", { class: "ml-btn ml-btn--xs", textContent: "편집", onclick: (e: Event) => { e.stopPropagation(); void this.editComment(c); } }),
       el("button", {
         class: "ml-btn ml-btn--xs",
@@ -341,7 +383,7 @@ export class App {
       : [head, quote, body, actions];
     const card = el(
       "div",
-      { class: `ml-card ${c.status === "resolved" ? "ml-card--resolved" : ""} ${c.orphaned ? "ml-card--orphan" : ""}`, dataset: { commentId: c.id } },
+      { class: `ml-card ${c.status === "resolved" ? "ml-card--resolved" : ""} ${c.orphaned ? "ml-card--orphan" : ""} ${c.uncertain ? "ml-card--uncertain" : ""}`, dataset: { commentId: c.id } },
       children,
     );
     card.addEventListener("click", () => {
@@ -414,6 +456,7 @@ export class App {
         if (block && line) {
           const created = anchorForCodeLine(block, line);
           if (created) void this.createFromAnchor(created, `코드 ${line}줄에 코멘트`);
+          else showToast("빈 줄에는 코멘트를 달 수 없습니다. 옆 줄이나 블록 전체에 달아 주세요.");
         }
         return;
       }
@@ -443,6 +486,7 @@ export class App {
         ?.getBoundingClientRect() ??
       new DOMRect(window.innerWidth / 2 - 60, window.innerHeight / 2 - 60, 120, 24);
     openLayer(c, at, {
+      onConfirm: () => this.confirmPosition(c),
       onEdit: () => void this.editComment(c),
       onToggleStatus: () => this.toggleStatus(c),
       onDelete: () => void this.deleteComment(c),
@@ -464,7 +508,22 @@ export class App {
     const isCode = isCodeAnchor(created.anchor);
     const body = await openCommentModal({ heading, quote: created.quote, isCode });
     if (body === null) return;
-    store.addComment(created, body, await screenshot);
+    const shot = await screenshot;
+    store.addComment(created, body, shot);
+    if (screenshot && !shot) showToast("코멘트는 저장했지만 화면 캡처는 만들지 못했습니다.");
+  }
+
+  /** "위치 맞음": make the spot an uncertain comment landed on its new anchor. */
+  private confirmPosition(c: Comment): void {
+    const anchor = this.visual ? this.visual.anchorHere(c.anchor) : this.textAnchorHere(c.anchor);
+    if (anchor) store.confirmAnchor(c.id, anchor);
+  }
+
+  private textAnchorHere(anchor: Anchor): Anchor | null {
+    if (!isQuoteAnchor(anchor)) return null;
+    const blocks = textBlocks(this.docEl);
+    const hit = new QuoteIndex(blocks).find(anchor);
+    return hit && anchorAt(blocks[hit.unit].block, hit.start, hit.end, anchor.type).anchor;
   }
 
   private async editComment(c: Comment): Promise<void> {
@@ -509,6 +568,10 @@ export class App {
 
   // ── source / import / export ────────────────────────────────────────────
   private async editSource(): Promise<void> {
+    if (store.doc.contentType === "pdf") {
+      await noticeDialog("PDF는 앱에서 직접 편집할 수 없습니다.\n수정한 PDF가 있다면 '원문 교체'로 바꿔 주세요. 코멘트는 유지됩니다.");
+      return;
+    }
     const isHtml = store.doc.contentType === "html";
     const next = await openTextModal({
       heading: `원문 편집 · ${CONTENT_LABEL[store.doc.contentType]} (코멘트는 유지·재앵커링)`,
@@ -516,8 +579,69 @@ export class App {
       mono: true,
       placeholder: isHtml ? "HTML을 입력/수정하세요…" : "마크다운을 입력/수정하세요…",
     });
-    if (next === null) return;
-    store.setSource(next);
+    if (next === null || next === store.doc.sourceText) return;
+    store.setSource(next, await fingerprint({ sourceText: next, assets: store.doc.assets }));
+    await this.reportPositions("원문을 수정했습니다.");
+  }
+
+  /**
+   * Swap the current document for a revised file, keeping its comments and
+   * rounds. Opening a file always starts a separate document; this is the way to
+   * carry a review over to the next draft.
+   */
+  private async replaceSourceFile(): Promise<void> {
+    const doc = store.doc;
+    const next = await this.pickRevision(doc.contentType);
+    if (!next) return;
+    const sourceHash = await fingerprint(next);
+    // A review imported from JSON has no PDF yet, so the same file is news to it.
+    const missingSource = doc.contentType === "pdf" && !doc.sourceBlob;
+    if (sourceHash === doc.sourceHash && !missingSource) {
+      showToast("고른 파일이 현재 원문과 같습니다. 바뀐 내용이 없습니다.");
+      return;
+    }
+    store.replaceSource(next, sourceHash);
+    await this.reportPositions("원문을 교체했습니다.");
+  }
+
+  private async pickRevision(current: ContentType): Promise<SourceContent | null> {
+    const how =
+      current === "html"
+        ? await openChoice("개정본을 어떻게 고를까요?\n이미지·CSS가 딸린 문서는 폴더째 골라 주세요.", [
+            { value: "file", label: "파일 하나" },
+            { value: "folder", label: "폴더째" },
+          ])
+        : "file";
+    if (!how) return null;
+
+    if (how === "folder") {
+      const folder = await pickFolder();
+      if (folder) return { sourceText: folder.text, assets: folder.assets };
+      await noticeDialog("폴더에서 .html 파일을 찾지 못했습니다.");
+      return null;
+    }
+    const file = await pickFile(CONTENT_ACCEPT);
+    if (!file) return null;
+    const picked = contentTypeFromFilename(file.name);
+    if (picked !== current) {
+      await noticeDialog(
+        `현재 문서는 ${CONTENT_LABEL[current]}인데 고른 파일은 ${CONTENT_LABEL[picked]}입니다.\n` +
+          "원문 교체는 같은 형식끼리만 할 수 있습니다. 새 문서로 열려면 '파일 열기'를 사용하세요.",
+      );
+      return null;
+    }
+    return { sourceText: file.text, ...(picked === "pdf" && { sourceBlob: file.blob }) };
+  }
+
+  /** Say what became of the comments after the source changed. */
+  private async reportPositions(what: string): Promise<void> {
+    await this.visualReady;
+    const comments = store.doc.comments;
+    const failedToOpen = isVisualType(store.doc.contentType) && this.mountedKey === null;
+    if (comments.length === 0 || failedToOpen) return;
+    const { orphaned, uncertain } = countPositions(comments);
+    const kept = comments.length - orphaned - uncertain;
+    showToast(`${what} 코멘트 ${comments.length}개 — 유지 ${kept} · 확인 필요 ${uncertain} · 위치 못 찾음 ${orphaned}`);
   }
 
   private async openContentFile(): Promise<void> {
@@ -528,6 +652,7 @@ export class App {
     const doc = newDoc(titleFromFilename(picked.name), picked.text, contentType);
     // PDFs are binary: keep the bytes, not a string. IndexedDB stores Blobs natively.
     if (contentType === "pdf") doc.sourceBlob = picked.blob;
+    doc.sourceHash = await fingerprint(doc);
     store.replaceDoc(doc);
   }
 
@@ -538,18 +663,22 @@ export class App {
   private async openContentFolder(): Promise<void> {
     const picked = await pickFolder();
     if (!picked) {
-      await confirmDialog("폴더에서 .html 파일을 찾지 못했습니다.");
+      await noticeDialog("폴더에서 .html 파일을 찾지 못했습니다.");
       return;
     }
     if (!(await this.confirmReplace())) return;
     const doc = newDoc(titleFromFilename(picked.name), picked.text, "html");
     doc.assets = picked.assets;
+    doc.sourceHash = await fingerprint(doc);
     store.replaceDoc(doc);
   }
 
   private async confirmReplace(): Promise<boolean> {
     if (store.doc.comments.length === 0) return true;
-    return confirmDialog("현재 코멘트를 비우고 새 문서를 열까요?");
+    return confirmDialog(
+      "별도의 새 문서로 엽니다. 지금 문서와 코멘트는 '📁 문서' 목록에 남습니다.\n\n" +
+        "지금 문서의 개정본이라면 취소하고 '원문 교체'를 사용하세요. 코멘트가 따라갑니다.",
+    );
   }
 
   private async exportMd(): Promise<void> {
@@ -558,30 +687,49 @@ export class App {
 
   private async exportJsonFile(): Promise<void> {
     await this.saveFile(`${safeName(store.doc.title)}.review.json`, await exportJson(store.doc), "application/json");
+    if (jsonOmitsSource(store.doc)) {
+      const what = store.doc.contentType === "pdf" ? "PDF 원본" : "폴더의 이미지·CSS 등 딸린 파일";
+      await noticeDialog(
+        `JSON에는 코멘트와 위치 정보만 들어 있고 ${what}은 들어 있지 않습니다.\n` +
+          "백업하거나 다른 기기로 옮길 때는 원본 파일도 함께 보관하세요. 가져온 뒤 '원문 교체'로 다시 연결할 수 있습니다.",
+      );
+    }
   }
 
   private async saveFile(name: string, text: string, mime: string, bom = false): Promise<void> {
     try {
       await downloadText(name, text, mime, bom);
     } catch (err) {
-      await confirmDialog(`내보내기 실패: ${(err as Error).message}`);
+      await noticeDialog(`내보내기 실패: ${(err as Error).message}`);
     }
   }
 
   private async importJsonFile(): Promise<void> {
     const picked = await pickFile(".json,application/json");
     if (!picked) return;
+    let doc: ReviewDoc;
     try {
-      store.replaceDoc(importJson(picked.text));
+      doc = importJson(picked.text);
     } catch (err) {
-      await confirmDialog(`불러오기 실패: ${(err as Error).message}`);
+      await noticeDialog(`불러오기 실패\n${(err as Error).message}`);
+      return;
     }
+    const existing =
+      doc.id === store.doc.id ? store.doc : await store.loadStored(doc.id).catch(() => undefined);
+    if (existing) {
+      const ok = await confirmDialog(
+        `같은 문서가 이미 저장되어 있습니다: "${existing.title}" (코멘트 ${existing.comments.length}개)\n\n` +
+          `가져온 내용(코멘트 ${doc.comments.length}개)으로 덮어쓸까요? 기존 코멘트는 되돌릴 수 없습니다.`,
+      );
+      if (!ok) return;
+      doc = keepLocalSource(doc, existing);
+    }
+    store.replaceDoc(doc);
   }
 
   private async reset(): Promise<void> {
     if (!(await confirmDialog("모든 데이터를 초기화할까요? (되돌릴 수 없음)"))) return;
-    await clearAll();
-    store.replaceDoc(newDoc("새 문서", SEED_SOURCE));
+    await store.reset();
   }
 
   // ── document switcher panel ─────────────────────────────────────────────
@@ -622,7 +770,7 @@ export class App {
             d.title || "(제목 없음)",
           ]),
           el("div", { class: "ml-docitem-meta" }, [
-            `코멘트 ${d.comments.length} · ${new Date(d.updatedAt).toLocaleString("ko-KR")}${active ? " · 현재" : ""}`,
+            `코멘트 ${d.commentCount} · ${new Date(d.updatedAt).toLocaleString("ko-KR")}${active ? " · 현재" : ""}`,
           ]),
         ]);
         const actions = el("div", { class: "ml-docitem-actions" }, [
@@ -656,4 +804,25 @@ export class App {
 
     await renderList();
   }
+}
+
+/** Identifies what the visual surface must show; any change means a remount. */
+function surfaceKey(doc: ReviewDoc): string {
+  return `${doc.id}|${doc.sourceHash}|${doc.allowScripts === true}`;
+}
+
+function countPositions(comments: Comment[]): { orphaned: number; uncertain: number } {
+  return {
+    orphaned: comments.filter((c) => c.orphaned).length,
+    uncertain: comments.filter((c) => c.uncertain).length,
+  };
+}
+
+function positionFlags(comments: Comment[]): string {
+  return comments.map((c) => `${c.id}:${Number(c.orphaned)}${Number(c.uncertain ?? false)}`).join();
+}
+
+function saveFailureMessage(err: Error): string {
+  const why = err.name === "QuotaExceededError" ? "저장 공간이 부족합니다" : err.message || err.name;
+  return `⛔ 저장 실패 — 지금 변경 내용은 이 기기에 남지 않습니다. '⬇ json'으로 내보내 백업하세요. (${why})`;
 }

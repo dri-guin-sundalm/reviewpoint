@@ -47,6 +47,23 @@ function mimeFor(path: string, blob: Blob): string {
   return MIME[ext] ?? (blob.type || "application/octet-stream");
 }
 
+/**
+ * Cache writes run one at a time. Remounting a document unpublishes the old copy
+ * and publishes the new one under the same root; interleaved, the cleanup could
+ * delete files the new copy just stored.
+ */
+let cacheWork: Promise<unknown> = Promise.resolve();
+function serialized<T>(job: () => Promise<T>): Promise<T> {
+  const run = cacheWork.then(job, job);
+  cacheWork = run.catch(() => {});
+  return run;
+}
+
+/** A path that would resolve outside the document's own virtual root. */
+function escapesRoot(path: string): boolean {
+  return path.split(/[\\/]/).some((seg) => /^(\.|%2e){2}$/i.test(seg));
+}
+
 let registration: Promise<boolean> | null = null;
 
 /**
@@ -84,7 +101,16 @@ export interface PublishedDoc {
  * Put a document's entry HTML plus its assets into the cache and return the URL
  * to load. Paths are those recorded by the folder picker, relative to the entry.
  */
-export async function publishDoc(
+export function publishDoc(
+  docId: string,
+  entryHtml: string,
+  entryName: string,
+  assets: AssetMap | undefined,
+): Promise<PublishedDoc> {
+  return serialized(() => publish(docId, entryHtml, entryName, assets));
+}
+
+async function publish(
   docId: string,
   entryHtml: string,
   entryName: string,
@@ -107,7 +133,7 @@ export async function publishDoc(
   if (entryName && entryName !== "index.html") await put(entryName, entryHtml, MIME.html);
 
   for (const [path, blob] of Object.entries(assets ?? {})) {
-    await put(path, blob, mimeFor(path, blob));
+    if (!escapesRoot(path)) await put(path, blob, mimeFor(path, blob));
   }
 
   return { entryUrl: `${root}index.html`, root };
@@ -115,8 +141,7 @@ export async function publishDoc(
 
 export async function unpublishDoc(root: string): Promise<void> {
   if (!("caches" in window)) return;
-  const cache = await caches.open(CACHE);
-  await purge(cache, root);
+  await serialized(async () => purge(await caches.open(CACHE), root));
 }
 
 async function purge(cache: Cache, root: string): Promise<void> {

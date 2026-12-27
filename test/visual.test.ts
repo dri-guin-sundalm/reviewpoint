@@ -99,9 +99,13 @@ test("scripts are off unless a document explicitly opts in", async () => {
   assert.equal(fresh.allowScripts, undefined);
   assert.notEqual(fresh.allowScripts, true);
 
+  // Consent is about this browser's data, so it must not travel in a file that
+  // someone else may have written.
   const opted = doc({ contentType: "html", sourceText: "<p>hi</p>" });
   opted.allowScripts = true;
-  assert.equal(importJson(await exportJson(opted)).allowScripts, true, "opt-in survives round-trip");
+  const json = await exportJson(opted);
+  assert.equal("allowScripts" in JSON.parse(json).doc, false, "not exported");
+  assert.equal(importJson(json).allowScripts, undefined);
 });
 
 test("screenshot: embedded as base64 in review.json and reconstructed as a Blob on import", async () => {

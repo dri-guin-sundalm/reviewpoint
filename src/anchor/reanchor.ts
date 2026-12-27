@@ -1,48 +1,33 @@
-import type { Anchor } from "../types.ts";
-import { isQuoteAnchor } from "../types.ts";
-import { textRoot, findBlock } from "../content/text-core.ts";
-import { findByQuote } from "./quote-match.ts";
+import type { Comment, QuoteAnchor } from "../types.ts";
+import type { QuoteIndex, UnitHit } from "./quote-match.ts";
 
-export interface Resolved {
-  block: HTMLElement;
-  root: HTMLElement;
-  start: number;
-  end: number;
+/**
+ * Locate a quote comment in the current document and record the outcome on it.
+ * Shared by text and visual documents, which differ only in what a unit is.
+ *
+ * Point anchors have no text to search for and are placed by the visual
+ * controller instead.
+ */
+export function trackQuote(index: QuoteIndex, c: Comment, anchor: QuoteAnchor): UnitHit | null {
+  const hit = index.find(anchor);
+  c.orphaned = !hit;
+  c.uncertain = hit?.uncertain ?? false;
+  if (hit && !hit.uncertain) backfill(index, anchor, hit);
+  return hit;
 }
 
 /**
- * Resolve an anchor against the live DOM of a *text* document. Returns null when
- * it cannot be found (→ orphaned). Never force-attaches to a wrong location:
- * quote match fails → orphan, per T-11.
- *
- * Point anchors belong to visual documents and are resolved by the visual
- * surface instead (see src/visual/), so they never resolve here.
+ * Anchors saved by earlier versions lack the copy count, and block anchors lack
+ * context. While the document still matches them beyond doubt, fill those in, so
+ * existing comments survive the next revision as well as new ones do.
  */
-export function resolveAnchor(container: HTMLElement, anchor: Anchor): Resolved | null {
-  if (!isQuoteAnchor(anchor)) return null;
-  const block = findBlock(container, anchor.blockId);
-
-  if (block) {
-    const root = textRoot(block) ?? block;
-    const text = root.textContent ?? "";
-    if (anchor.type === "block") {
-      // Block-level comment follows block identity as long as it still exists.
-      return { block, root, start: 0, end: text.length };
-    }
-    const hit = findByQuote(text, anchor);
-    if (hit) return { block, root, ...hit };
-    // Block still present but the exact text is gone → orphan (don't drift).
-    return null;
+function backfill(index: QuoteIndex, anchor: QuoteAnchor, hit: UnitHit): void {
+  if (anchor.occurrences !== undefined) return;
+  const now = index.describe(hit.unit, hit.start, hit.end, anchor.type);
+  anchor.occurrences = now.occurrences;
+  anchor.lookalikes = now.lookalikes;
+  if (anchor.type === "block" && !anchor.prefix && !anchor.suffix) {
+    anchor.prefix = now.prefix;
+    anchor.suffix = now.suffix;
   }
-
-  // Block id changed/removed: try a document-wide quote search as a soft rescue.
-  if (anchor.type !== "block" && anchor.exact) {
-    for (const el of Array.from(container.children) as HTMLElement[]) {
-      const root = textRoot(el) ?? el;
-      const text = root.textContent ?? "";
-      const hit = findByQuote(text, anchor);
-      if (hit) return { block: el, root, ...hit };
-    }
-  }
-  return null;
 }

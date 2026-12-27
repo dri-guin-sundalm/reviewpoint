@@ -9,3 +9,13 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# 보안 헤더. 리뷰 대상 HTML은 서비스워커가 만든 응답으로 iframe에 뜨므로 이 CSP의 영향을
+# 받지 않는다(원본 그대로 렌더). 여기서 막는 것은 앱 페이지 자체에 끼어드는 스크립트다.
+# 이미지·글꼴·연결을 https까지 열어 둔 이유: 마크다운 속 외부 이미지, 화면 캡처(html-to-image).
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https: http:; font-src 'self' data: blob: https:; connect-src 'self' data: blob: https:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

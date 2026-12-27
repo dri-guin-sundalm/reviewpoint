@@ -76,7 +76,7 @@ export class Overlay {
   private markClass(base: string, c: Comment, selected: boolean): string {
     const cls = [base];
     if (c.status === "resolved") cls.push(`${base}--resolved`);
-    if (c.orphaned) cls.push(`${base}--orphan`);
+    if (c.uncertain) cls.push(`${base}--uncertain`);
     if (selected) cls.push(`${base}--sel`);
     return cls.join(" ");
   }

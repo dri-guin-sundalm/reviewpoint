@@ -2,6 +2,7 @@
   "name": "markreview",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "description": "마크리뷰 — 마크다운 리뷰/주석 도구 (SK-005)",
   "scripts": {
